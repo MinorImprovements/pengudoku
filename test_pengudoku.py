@@ -134,15 +134,39 @@ def test_chrome_is_not_mistaken_for_a_row() -> None:
     check("6x6 all legible", bd.unreadable(), [])
 
 
+def test_a_ten_by_ten_survives_a_stray_column() -> None:
+    """A real 10x10 board was thrown away by reporting it as 6x10.
+
+    A stray column centre at 608 landed between the real 586 and 679 - the rules banner's little
+    diagrams are 58px squares, close enough to a 74px cell to slip through the size filter. The
+    lattice was then found as "the longest unbroken run" and stopped dead at the interloper, six
+    columns into a ten-column board. Fitting a pitch progression steps over it instead.
+    """
+    im = shot("lvl-10x10")
+    if not im:
+        return
+    bd = B.read_board(im)
+    if bd is None:
+        FAILS.append("10x10: no board found")
+        return
+    check("10x10 rows", bd.rows, 10)
+    check("10x10 cols", bd.cols, 10)
+    check("10x10 colours", bd.region_count, 10)
+    check("10x10 all legible", bd.unreadable(), [])
+    errs = verify(bd, B.solve(bd))
+    if errs:
+        FAILS.append("10x10: " + "; ".join(errs))
+
+
 def test_sizes_seen_so_far() -> None:
-    """Three different board sizes read with no configuration between them."""
+    """Four different board sizes read with no configuration between them."""
     sizes = []
-    for name in ("lvl2-4x4-one-placed", "lvl1-5x5-tutorial", "lvl-6x6-with-chrome"):
+    for name in ("lvl2-4x4-one-placed", "lvl1-5x5-tutorial", "lvl-6x6-with-chrome", "lvl-10x10"):
         im = shot(name)
         if im:
             bd = B.read_board(im)
             sizes.append(bd.rows if bd else None)
-    check("4, 5 and 6 all read", sizes, [4, 5, 6])
+    check("4, 5, 6 and 10 all read", sizes, [4, 5, 6, 10])
 
 
 def test_a_non_square_lattice_is_refused() -> None:

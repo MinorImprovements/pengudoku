@@ -40,8 +40,10 @@ CELL_SOLID = 0.70
 # Sampling step for blob detection. Four is plenty at this scale and keeps the scan quick.
 STEP = 4
 
-# Cells must agree on size to within this fraction to be taken for the same grid.
-SIZE_AGREEMENT = 0.25
+# Cells must agree on size to within this fraction to be taken for the same grid. Tightened from
+# 0.25: the little diagrams on the rules banner are 58px squares, which against a 74px cell on a
+# ten-by-ten board slipped inside the looser figure and put a stray column into the lattice.
+SIZE_AGREEMENT = 0.16
 # How close two cell centres must be, as a fraction of a cell's side, to be the same row or
 # column. Tighter than it first was: the undo button sits 50px from the board's left column and
 # a looser figure merged the two.
@@ -128,30 +130,56 @@ def _cluster(values: list[int], tolerance: float) -> list[float]:
 
 
 def _evenly_spaced(centres: list[float]) -> list[float]:
-    """The longest run of centres that step by a consistent pitch.
+    """The largest set of centres that sit on one evenly pitched lattice.
 
-    This is what keeps the chrome out of the board. The undo and pause buttons at the top of the
-    screen are rounded squares of flat colour measuring 136x144 - the same size as a cell on a
-    six-by-six board - so they pass every test about shape and size and quietly added a seventh
-    row, 656 pixels above the real first one. What they cannot fake is being one pitch away from
-    the rest of the grid.
+    This is what keeps the chrome out of the board. The undo and pause buttons are rounded
+    squares of flat colour measuring 136x144 - the same size as a cell on a six-by-six board - so
+    they pass every test about shape and size and quietly added a seventh row 656 pixels above
+    the real first one. What they cannot fake is standing a whole pitch from the rest of the grid.
+
+    Written as a lattice fit rather than as "the longest unbroken run", which is what it was
+    first and was not enough. On a ten-by-ten board a stray column centre at 608 landed between
+    the real 586 and 679; a run-based version stopped dead at the intruder and reported six
+    columns for a ten-column board, so a genuine board was thrown away. Fitting a progression
+    instead lets the lattice step straight over an interloper, and keeping only the nearest
+    candidate for each step is what decides between 586 and 608 for the same slot.
     """
-    if len(centres) < 2:
+    if len(centres) < 3:
         return centres
     gaps = sorted(centres[i + 1] - centres[i] for i in range(len(centres) - 1))
     pitch = gaps[len(gaps) // 2]
     if pitch <= 0:
         return centres
+    tol = PITCH_TOLERANCE * pitch
     best: list[float] = []
-    run = [centres[0]]
-    for prev, cur in zip(centres, centres[1:]):
-        if abs((cur - prev) - pitch) <= PITCH_TOLERANCE * pitch:
-            run.append(cur)
-        else:
-            if len(run) > len(best):
-                best = run
-            run = [cur]
-    return run if len(run) > len(best) else best
+    for start in centres:
+        # Every centre that falls on this progression, keeping the closest for each step.
+        slots: dict[int, float] = {}
+        for c in centres:
+            k = round((c - start) / pitch)
+            want = start + k * pitch
+            if abs(c - want) > tol:
+                continue
+            if k not in slots or abs(c - want) < abs(slots[k] - want):
+                slots[k] = c
+        # And the longest unbroken stretch of steps within it, so two separate grids on one
+        # screen cannot be welded into a single oversized one.
+        ks = sorted(slots)
+        run: list[int] = []
+        cur = [ks[0]]
+        for a, b in zip(ks, ks[1:]):
+            if b == a + 1:
+                cur.append(b)
+            else:
+                if len(cur) > len(run):
+                    run = cur
+                cur = [b]
+        if len(cur) > len(run):
+            run = cur
+        got = [slots[k] for k in run]
+        if len(got) > len(best):
+            best = got
+    return best
 
 
 def lattice(im):
