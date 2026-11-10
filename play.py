@@ -389,11 +389,14 @@ def place_all(bd, solution) -> int:
 def play_one(keep: str | None = None) -> str:
     """One pass: read whatever is on screen and do the one thing that fits it.
 
-    Returns a word describing what happened, which the caller uses to decide whether progress is
-    being made. Every branch either names what it is tapping or taps nothing.
+    Returns a word describing what happened and the frame it was decided from, so the caller can
+    ask that same frame about the rank rather than taking a screenshot of its own - an extra
+    capture is how the rank tracker came to count two promotions for one.
+
+    Every branch either names what it is tapping or taps nothing.
     """
     if not ensure_game():
-        return "lost the game"
+        return "lost the game", None
     focus = foreground()
     if not playable(focus):
         # The game's package is in front but not the game: an advertisement SDK has put a
@@ -408,16 +411,16 @@ def play_one(keep: str | None = None) -> str:
         back()
         time.sleep(1.8)
         if playable():
-            return "backed out of an advert"
+            return "backed out of an advert", None
         im = frame(keep)
         shut = close_button(im)
         if shut is not None:
             tap(shut[0], shut[1], "the advert's close button, Back having failed")
             time.sleep(2.0)
-            return "closed an advert"
+            return "closed an advert", im
         print("  Back did not shift it and no close button found; waiting", flush=True)
         time.sleep(2.5)
-        return "waited out an advert"
+        return "waited out an advert", im
     im = frame(keep)
 
     # A dialog first. The board behind a YOU WIN sheet is not a board to be played.
@@ -427,11 +430,11 @@ def play_one(keep: str | None = None) -> str:
         if go is not None:
             tap(go[0], go[1], "CONTINUE on a dialog")
             time.sleep(SETTLE + 1.5)
-            return "continued"
+            return "continued", im
         print("  a dialog is up with no button found; pressing Back", flush=True)
         back()
         time.sleep(1.5)
-        return "dismissed a dialog"
+        return "dismissed a dialog", im
 
     bd = B.read_board(im)
     if bd is not None:
@@ -442,39 +445,39 @@ def play_one(keep: str | None = None) -> str:
             print(f"  {bd.rows}x{bd.cols} board, {len(missing)} cell(s) unreadable; waiting",
                   flush=True)
             time.sleep(SETTLE)
-            return "unreadable"
+            return "unreadable", im
         print(f"  {bd.rows}x{bd.cols} board, {bd.region_count} colours, "
               f"{len(bd.penguins)} already placed: {bd}", flush=True)
         if bd.region_count != bd.rows:
             # Worth refusing rather than guessing: every board seen has one colour per row.
             print(f"  {bd.region_count} colours on a {bd.rows}-row board; not touching it",
                   flush=True)
-            return "odd board"
+            return "odd board", im
         solution = B.solve(bd)
         if solution is None:
             print("  no solution - the reading is probably wrong; leaving it alone", flush=True)
-            return "unsolved"
+            return "unsolved", im
         print(f"  solution: {solution}", flush=True)
         placed = place_all(bd, solution)
-        return "solved" if placed else "already done"
+        return ("solved" if placed else "already done"), im
 
     # No board. Either a menu, a dialog, or an advertisement.
     shut = close_button(im)
     if shut is not None:
         tap(shut[0], shut[1], "close an offer or dialog")
         time.sleep(1.5)
-        return "closed"
+        return "closed", im
     go = menu_button(im)
     if go is not None:
         tap(go[0], go[1], "the menu's play button")
         time.sleep(SETTLE + 2.0)
-        return "started"
+        return "started", im
     # Nothing identifiable. Back is the only safe move, and it is also what dismisses the
     # interstitials this game shows between levels.
     print("  nothing recognised on screen; pressing Back", flush=True)
     back()
     time.sleep(2.0)
-    return "backed out"
+    return "backed out", im
 
 
 def main() -> int:
@@ -512,21 +515,37 @@ def main() -> int:
         if keep_dir:
             kept += 1
             keep = f"{keep_dir}/f{kept:03d}.png"
+        what, im = play_one(keep)
         # The rank badge is only on the menu, so this is checked opportunistically rather than
-        # being waited for. The shape changing is a rank-up; the rank only ever goes up.
-        if ranks_wanted and playable():
-            shape = rank_shape(frame())
+        # waited for, and it is read from the frame the pass already took. It used to take a
+        # screenshot of its own, which is how it came to claim two rank-ups for one promotion:
+        # an extra capture can land in the middle of the rank-up animation, so the garbage shape
+        # counted as one change and the settled badge as another.
+        #
+        # And a change has to be seen twice running before it is believed. Across 83 badge frames
+        # of one run the reader produced exactly two shapes and exactly one change, so it is
+        # steady when the screen is - but it is the moments when the screen is not steady that
+        # this has twice got wrong.
+        if ranks_wanted and im is not None:
+            shape = rank_shape(im)
             if shape is not None:
                 if rank_seen is None:
                     rank_seen = shape
-                elif shape != rank_seen:
-                    rank_seen = shape
-                    ranks_up += 1
-                    print(f"  == rank went up ({ranks_up} of {ranks_wanted})", flush=True)
-                    if ranks_up >= ranks_wanted:
-                        print(f"reached the target rank after {solved} level(s)", flush=True)
-                        return 0
-        what = play_one(keep)
+                    pending, pending_seen = None, 0
+                elif shape == rank_seen:
+                    pending, pending_seen = None, 0
+                elif shape == pending:
+                    pending_seen += 1
+                    if pending_seen >= 2:
+                        rank_seen = shape
+                        pending, pending_seen = None, 0
+                        ranks_up += 1
+                        print(f"  == rank went up ({ranks_up} of {ranks_wanted})", flush=True)
+                        if ranks_up >= ranks_wanted:
+                            print(f"reached the target rank after {solved} level(s)", flush=True)
+                            return 0
+                else:
+                    pending, pending_seen = shape, 1
         if what == "solved":
             solved += 1
             barren = 0
