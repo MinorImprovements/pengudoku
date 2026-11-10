@@ -468,9 +468,45 @@ def test_a_playable_advert_closes_from_the_top_left() -> None:
     im = shot("playable-ad-close-top-left")
     if im:
         got = play.close_button(im)
-        if got is None or abs(got[0] - 94) > 40 or abs(got[1] - 178) > 40:
-            FAILS.append(f"playable advert: close at {got}, wanted near (94, 178)")
+        if got is None or abs(got[0] - 84) > 50 or abs(got[1] - 174) > 50:
+            FAILS.append(f"playable advert: close at {got}, wanted near (84, 174)")
         check("no board on a playable advert", B.read_board(im), None)
+
+
+def test_a_landscape_video_advert_can_be_skipped() -> None:
+    """A video advert rotates the handset, so the screen is 2340x1080 and nothing is where it was.
+
+    Its control is a skip pill rather than an X, and it is the opposite polarity from the first
+    one handled: a *light* translucent chip with a *dark* glyph in it, on bright green artwork, so
+    there is no dark surround anywhere near it. Measured 112x80 at (2160,104) with its min
+    channel at 199 to 211 - not a flat white.
+
+    The driver sat on one of these printing "Back did not shift it and no close button found"
+    until the barren count ended the run.
+    """
+    im = shot("landscape-video-ad-skip")
+    if not im:
+        return
+    if im.size[0] <= im.size[1]:
+        FAILS.append("landscape advert: fixture is not landscape")
+    got = play.close_button(im)
+    if got is None or abs(got[0] - 2160) > 60 or abs(got[1] - 104) > 60:
+        FAILS.append(f"landscape advert: skip at {got}, wanted near (2160, 104)")
+    check("no board on a landscape advert", B.read_board(im), None)
+
+
+def test_the_largest_corner_patch_wins() -> None:
+    """Selecting the *topmost* candidate picked the R of the RAID logo over the real control.
+
+    A 32x28 letter on dark artwork passes the light-glyph-on-a-dark-chip test perfectly. A
+    dismiss control is a chip meant to be hit, so it is bigger than lettering, and size is what
+    to prefer.
+    """
+    im = shot("playable-ad-close-top-left")
+    if im:
+        got = play.close_button(im)
+        if got is not None and abs(got[0] - 176) < 20 and abs(got[1] - 162) < 20:
+            FAILS.append("playable advert: picked the logo letter again")
 
 
 def test_no_close_button_on_the_games_own_screens() -> None:

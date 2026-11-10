@@ -65,6 +65,10 @@ MENU_ASPECT = 2.0
 # How long to let the board's entrance animation finish. The cells scale up as they appear, and a
 # frame caught mid-animation has cells of the wrong size, which the reader correctly refuses.
 SETTLE = 2.5
+# How many consecutive passes may be spent on adverts before giving up. Generous, because a
+# video advert runs for half a minute and arms its skip control part way through: waiting it out
+# is the right behaviour, and the ordinary barren count ended a run that was doing just that.
+AD_PATIENCE = 45
 # Between the two taps of a double-tap, and between placements.
 DOUBLE_GAP = 0.08
 PLACE_PAUSE = 0.45
@@ -293,66 +297,103 @@ def menu_button(im):
 
 
 CLOSE_MIN_SIDE = 18
-CLOSE_MAX_SIDE = 70
-# How dark the chip behind the cross must be.
-CLOSE_SURROUND_DARK = 110
-# How much of the button's middle is the white cross. The cross is thin, so this is low; the
-# measured X on the Lords Mobile interstitial carries 0.29 of white in its middle.
-CLOSE_WHITE_FLOOR = 0.10
-# Where a way out is allowed to be, as fractions of the screen. Either top corner, because the
-# playable adverts put their dismiss arrow on the left: the Lords Mobile interstitial's X is at
-# (1016,153) and the Raid: Shadow Legends playable's arrow is at (94,178). Nothing in the middle,
-# where the advert's own buttons are - SELECT, Install, Open App.
+CLOSE_MAX_SIDE = 130
+# How much of the middle must contrast with the chip around it.
+CLOSE_CONTRAST_FLOOR = 0.10
+# How dark a dark chip is, and how light a light one. The light figure is 190 rather than 215
+# because the landscape skip pill measures 199 to 211 on its min channel - it is a translucent
+# white over green artwork, not a flat white.
+CLOSE_DARK = 110
+CLOSE_LIGHT = 190
+# Where a way out is allowed to be, as fractions of the screen - either top corner, and never
+# the middle, where every advert keeps the button it wants pressed: SELECT, Install, Open App,
+# PLAY NOW. Fractions rather than pixels because a video advert rotates the handset into
+# landscape, so the screen is 2340x1080 and any remembered coordinate is in the wrong place.
 CLOSE_RIGHT_X = 0.60
 CLOSE_LEFT_X = 0.25
 CLOSE_MAX_Y = 0.30
 
 
+def _contrast_patch(im, cx, cy, bw, bh, want_light: bool) -> float:
+    """How much of a blob's middle is the opposite brightness to the blob itself."""
+    px = im.load()
+    w, h = im.size
+    r = max(3, min(bw, bh) // 4)
+    seen = hit = 0
+    for x in range(cx - r, cx + r + 1, 2):
+        for y in range(cy - r, cy + r + 1, 2):
+            if not (0 <= x < w and 0 <= y < h):
+                continue
+            seen += 1
+            p = px[x, y]
+            if want_light and min(p) > CLOSE_LIGHT:
+                hit += 1
+            elif not want_light and max(p) < CLOSE_DARK:
+                hit += 1
+    return hit / seen if seen else 0.0
+
+
 def close_button(im):
-    """The X that shuts an advertisement, whatever colour it has been painted.
+    """The control that dismisses an advert, in whichever form this one has taken.
 
-    The first version of this looked for a red square, borrowed from the Eatventure driver. The
-    advertisement that actually turned up has a *near-black* X - measured (33,31,20) with a white
-    cross on it - so the colour was the wrong thing to key on. What every one of these has in
-    common is the shape and the place: a small square in the top right-hand corner with a white
-    cross in the middle of it.
+    Three have been met and they share nothing but shape and position:
 
-    So the test is dark-or-red, square, small, top right, white in the middle. Deliberately
-    narrow on position, because a false positive here means tapping an unidentified coordinate on
-    somebody's advert, and the one thing on this screen that must never be pressed is the
-    "Open App" button at the bottom.
+      * Lords Mobile interstitial: a white cross on a near-black chip, (33,31,20), at
+        (1016,153). The glyph is the light thing and its surround is dark.
+      * Raid: Shadow Legends playable: a white circle with a dark arrow in it, at (94,178) -
+        the top *left*. The chip is the light thing and the glyph inside it is dark.
+      * A landscape video advert: a light pill, 88x76, with a dark skip glyph, at (2172,106),
+        on bright green artwork - so no dark surround anywhere near it.
+
+    Keying on any one of those misses the others. What they have in common is a small
+    square-ish patch in a top corner whose middle contrasts with its surroundings, so both
+    polarities are tried: light-on-dark and dark-on-light.
+
+    Position is doing the safety work, as it has throughout. The middle of the screen is never
+    considered, because that is where the advert keeps the button it wants pressed.
     """
     px = im.load()
     w, h = im.size
     best = None
-    for x0, x1, y0, y1, _n in B.blobs(im, lambda p: min(p) > 215, min_points=8):
+
+    def consider(cx, cy, bw, bh, score):
+        """Keeps the largest candidate in a top corner, not the highest.
+
+        Selecting by height picked the R of the RAID logo - a 32x28 letter sitting on dark
+        artwork, which passes the light-glyph-on-a-dark-chip test perfectly - over the 80x76
+        circled arrow that actually dismisses the advert. A dismiss control is a chip you are
+        meant to hit, so it is bigger than lettering, and size is the thing to prefer.
+        """
+        nonlocal best
+        if cy > h * CLOSE_MAX_Y:
+            return
+        if not (cx > w * CLOSE_RIGHT_X or cx < w * CLOSE_LEFT_X):
+            return
+        area = bw * bh
+        if best is None or area > best[2]:
+            best = (cx, cy, area)
+
+    # A light glyph with a dark surround: the X on its own chip.
+    for x0, x1, y0, y1, _n in B.blobs(im, lambda p: min(p) > CLOSE_LIGHT, min_points=8):
         bw, bh = x1 - x0, y1 - y0
-        if not (CLOSE_MIN_SIDE <= bw <= CLOSE_MAX_SIDE):
-            continue
-        if not (CLOSE_MIN_SIDE <= bh <= CLOSE_MAX_SIDE):
+        if not (CLOSE_MIN_SIDE <= bw <= CLOSE_MAX_SIDE and CLOSE_MIN_SIDE <= bh <= CLOSE_MAX_SIDE):
             continue
         if abs(bw - bh) > 0.35 * max(bw, bh):
             continue
         cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
-        if cy > h * CLOSE_MAX_Y:
-            continue
-        if not (cx > w * CLOSE_RIGHT_X or cx < w * CLOSE_LEFT_X):
-            continue
-        # The cross sits on a dark chip. This is what separates it from the game's own pause
-        # button, which is also a small white glyph in the top right - but on pale blue.
         ring = []
         for dx in range(-bw, bw + 1, 4):
             for dy in (-bh - 6, bh + 6):
                 x, y = cx + dx, cy + dy
                 if 0 <= x < w and 0 <= y < h:
                     ring.append(px[x, y])
-        if not ring:
+        if ring and sum(1 for p in ring if max(p) < CLOSE_DARK) / len(ring) >= 0.6:
+            consider(cx, cy, bw, bh, "light glyph on a dark chip")
             continue
-        if sum(1 for p in ring if max(p) < CLOSE_SURROUND_DARK) / len(ring) < 0.6:
-            continue
-        if best is None or cy < best[1]:
-            best = (cx, cy)
-    return best
+        # Or a light chip with a dark glyph inside it: the circled arrow, the skip pill.
+        if _contrast_patch(im, cx, cy, bw, bh, want_light=False) >= CLOSE_CONTRAST_FLOOR:
+            consider(cx, cy, bw, bh, "dark glyph on a light chip")
+    return None if best is None else (best[0], best[1])
 
 
 # ---------------------------------------------------------------- playing
@@ -507,6 +548,7 @@ def main() -> int:
 
     solved = 0
     barren = 0
+    ad_passes = 0
     kept = 0
     ranks_up = 0
     rank_seen = None
@@ -549,12 +591,21 @@ def main() -> int:
         if what == "solved":
             solved += 1
             barren = 0
+            ad_passes = 0
             print(f"  == level {solved} of {levels} placed", flush=True)
             time.sleep(SETTLE + 1.5)
-        elif what in ("started", "closed", "backed out", "unreadable", "already done"):
-            barren += 1
+        elif what in ("closed an advert", "backed out of an advert", "waited out an advert"):
+            # Adverts get their own, far longer allowance. A video advert runs for fifteen or
+            # thirty seconds and its skip control only arms part way through, so waiting is the
+            # correct behaviour rather than a sign of being stuck - and a run was ended by the
+            # ordinary barren count while the driver was doing exactly the right thing.
+            ad_passes += 1
+            if ad_passes >= AD_PATIENCE:
+                print(f"  {ad_passes} passes on adverts with no play; stopping", flush=True)
+                break
         else:
             barren += 1
+            ad_passes = 0
         if what == "lost the game":
             print("  could not get the game back in front; stopping", flush=True)
             break
