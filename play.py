@@ -457,7 +457,8 @@ def play_one(keep: str | None = None) -> str:
     focus = foreground()
     if not playable(focus):
         # The game's package is in front but not the game: an advertisement SDK has put a
-        # full-screen activity on top. Shut it by its X if one can be found, otherwise Back.
+        # full-screen activity on top. Back, and failing that restart the game. Nothing on an
+        # advert is tapped, and no screenshot is even taken of one - there is nothing to decide.
         print(f"  an advert is up ({activity_of(focus)})", flush=True)
         global _ad_passes
         _ad_passes += 1
@@ -482,6 +483,8 @@ def play_one(keep: str | None = None) -> str:
         print("  Back did not shift it; waiting", flush=True)
         time.sleep(2.5)
         return "waited out an advert", None
+
+    im = frame(keep)
 
     # A dialog first. The board behind a YOU WIN sheet is not a board to be played.
     sheet = dialog_panel(im)
