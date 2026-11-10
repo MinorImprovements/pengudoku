@@ -300,6 +300,14 @@ def read_board(im):
         return None
     cols, rows, side = found
 
+    # A board is square. It has to be: one penguin per row and one per column, with as many
+    # colours as rows, only works when the two counts agree, and every board seen from 4x4 to
+    # 9x9 is square. So a lattice that is not square is a misreading, and saying so is better
+    # than playing it - a run ended with the reader insisting on a "4x3 board, 3 cells
+    # unreadable" and waiting for it to become legible, which it never would.
+    if len(rows) != len(cols):
+        return None
+
     # Colours first, then grouped into regions. Grouping is by distance rather than by equality,
     # because the same region shades very slightly differently across the board.
     raw = {}

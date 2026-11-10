@@ -183,6 +183,66 @@ def ensure_game(tries: int = 4) -> bool:
     return GAME in foreground()
 
 
+# Where the rank badge sits: a cyan-to-blue rounded square in the top left with the rank
+# number on it in white. The band is generous, and the word RANK above it is excluded by
+# starting below it - those letters are white blobs too, at y=154 against the digit's y=194.
+RANK_BAND = (0.26, 0.44, 0.068, 0.108)
+RANK_GRID = 8
+
+
+def rank_shape(im):
+    """The rank number as a coarse bitmap, or None if the badge is not on screen.
+
+    Deliberately not read as a number. Recognising digits would need templates, and a template
+    for the rank being waited for is the one thing not available in advance - you cannot
+    photograph rank four before reaching it. What *is* known is that the rank only ever goes up,
+    one at a time, so counting the number of times this shape changes is enough to know the rank
+    from a starting point read once by eye.
+    """
+    w, h = im.size
+    x0, x1 = w * RANK_BAND[0], w * RANK_BAND[1]
+    y0, y1 = h * RANK_BAND[2], h * RANK_BAND[3]
+    parts = []
+    for bx0, bx1, by0, by1, _n in B.blobs(im, lambda p: min(p) > 225, min_points=6):
+        cx, cy = (bx0 + bx1) / 2, (by0 + by1) / 2
+        if x0 <= cx <= x1 and y0 <= cy <= y1:
+            parts.append((bx0, bx1, by0, by1))
+    if not parts:
+        return None
+    # One bounding box over every digit, so a two-figure rank reads as one shape.
+    gx0 = min(p[0] for p in parts)
+    gx1 = max(p[1] for p in parts)
+    gy0 = min(p[2] for p in parts)
+    gy1 = max(p[3] for p in parts)
+    if gx1 - gx0 < 8 or gy1 - gy0 < 8:
+        return None
+    px = im.load()
+    # And it has to be standing on the badge. Without this the level title does the job instead:
+    # in a level the header reads "LVL12" in big white letters, and its L and V fall inside the
+    # band, so two frames of one level were counted as two rank-ups while the rank sat at 2 the
+    # whole time. The badge is a saturated cyan-to-blue chip - measured (50,200,217) at the top
+    # and (44,145,246) at the bottom - and the title sits on the pale page instead, at
+    # (178,235,247).
+    ring = []
+    for x in (gx0 - 12, gx1 + 12):
+        for frac in (0.2, 0.5, 0.8):
+            y = int(gy0 + (gy1 - gy0) * frac)
+            if 0 <= x < w and 0 <= y < h:
+                ring.append(px[int(x), y])
+    if not ring:
+        return None
+    on_badge = sum(1 for p in ring if p[2] > 190 and p[0] < 120) / len(ring)
+    if on_badge < 0.6:
+        return None
+    bits = []
+    for row in range(RANK_GRID):
+        for col in range(RANK_GRID):
+            x = int(gx0 + (gx1 - gx0) * (col + 0.5) / RANK_GRID)
+            y = int(gy0 + (gy1 - gy0) * (row + 0.5) / RANK_GRID)
+            bits.append(1 if min(px[x, y]) > 225 else 0)
+    return tuple(bits)
+
+
 def menu_button(im):
     """The menu's PLAY or CONTINUE button, by colour and by being wide."""
     def purple(p):
@@ -377,19 +437,43 @@ def main() -> int:
     handle.write(str(os.getpid()))
     handle.flush()
 
-    levels = int(sys.argv[1]) if len(sys.argv) > 1 else 5
-    keep_dir = sys.argv[2] if len(sys.argv) > 2 else None
+    args = [a for a in sys.argv[1:]]
+    ranks_wanted = 0
+    if "--ranks" in args:
+        i = args.index("--ranks")
+        ranks_wanted = int(args[i + 1])
+        del args[i:i + 2]
+    levels = int(args[0]) if args else 5
+    keep_dir = args[1] if len(args) > 1 else None
     if keep_dir:
         os.makedirs(keep_dir, exist_ok=True)
+    if ranks_wanted:
+        print(f"stopping after {ranks_wanted} rank-up(s), or {levels} level(s)", flush=True)
 
     solved = 0
     barren = 0
     kept = 0
+    ranks_up = 0
+    rank_seen = None
     while solved < levels and barren < 12:
         keep = None
         if keep_dir:
             kept += 1
             keep = f"{keep_dir}/f{kept:03d}.png"
+        # The rank badge is only on the menu, so this is checked opportunistically rather than
+        # being waited for. The shape changing is a rank-up; the rank only ever goes up.
+        if ranks_wanted and playable():
+            shape = rank_shape(frame())
+            if shape is not None:
+                if rank_seen is None:
+                    rank_seen = shape
+                elif shape != rank_seen:
+                    rank_seen = shape
+                    ranks_up += 1
+                    print(f"  == rank went up ({ranks_up} of {ranks_wanted})", flush=True)
+                    if ranks_up >= ranks_wanted:
+                        print(f"reached the target rank after {solved} level(s)", flush=True)
+                        return 0
         what = play_one(keep)
         if what == "solved":
             solved += 1

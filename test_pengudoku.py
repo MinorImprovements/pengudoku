@@ -145,6 +145,30 @@ def test_sizes_seen_so_far() -> None:
     check("4, 5 and 6 all read", sizes, [4, 5, 6])
 
 
+def test_a_non_square_lattice_is_refused() -> None:
+    """A board is square, so a lattice that is not one is a misreading.
+
+    It has to be square: one penguin per row and one per column with as many colours as rows
+    only works when those counts agree, and every board seen from 4x4 to 9x9 is square. A run
+    ended with the reader insisting on a "4x3 board, 3 cells unreadable" and waiting for it to
+    become legible, which it never would.
+    """
+    for name in ("home-menu", "tiktok-signup-ad", "interstitial-lords-mobile",
+                 "in-level-title-in-the-rank-band"):
+        im = shot(name)
+        if im:
+            bd = B.read_board(im)
+            if bd is not None and bd.rows != bd.cols:
+                FAILS.append(f"{name}: accepted a {bd.rows}x{bd.cols} lattice as a board")
+    # And the real boards are all square, so the rule costs nothing.
+    for name in ("lvl2-4x4-one-placed", "lvl1-5x5-tutorial", "lvl-6x6-with-chrome"):
+        im = shot(name)
+        if im:
+            bd = B.read_board(im)
+            if bd is None:
+                FAILS.append(f"{name}: the squareness rule threw away a real board")
+
+
 def test_no_board_where_there_is_none() -> None:
     """A menu is not a board, and neither is somebody else's signup form.
 
@@ -388,6 +412,43 @@ def test_no_close_button_on_the_games_own_screens() -> None:
         im = shot(name)
         if im:
             check(f"no close button on {name}", play.close_button(im), None)
+
+
+def test_the_level_title_is_not_a_rank_badge() -> None:
+    """In a level the header reads "LVL12" in big white letters, and its L and V land in the band.
+
+    So the rank reader saw a shape, then saw the real badge, called the difference a rank-up, and
+    reported reaching the target rank after two levels while the rank sat at 2 the whole time.
+    The badge is a saturated cyan-to-blue chip - (50,200,217) at the top, (44,145,246) at the
+    bottom - and the title sits on the pale page at (178,235,247), so what settles it is whether
+    the digit is standing on the badge.
+    """
+    im = shot("in-level-title-in-the-rank-band")
+    if im:
+        check("the level title is not a badge", play.rank_shape(im), None)
+    for name in ("lvl2-4x4-one-placed", "lvl-6x6-with-chrome", "interstitial-lords-mobile"):
+        im = shot(name)
+        if im:
+            check(f"no badge on {name}", play.rank_shape(im), None)
+
+
+def test_rank_shape_ignores_the_progress_bar() -> None:
+    """The same rank at different progress must read as the same shape, or every few levels
+    looks like a promotion. Two frames of rank 2, one at 14% and one at 31%."""
+    a = shot("rank2-at-14-percent")
+    b = shot("rank2-at-31-percent")
+    if a and b:
+        sa, sb = play.rank_shape(a), play.rank_shape(b)
+        if sa is None or sb is None:
+            FAILS.append("rank badge: not found on one of the two rank-2 frames")
+        else:
+            check("same rank, same shape", sa, sb)
+
+
+def test_the_menu_shows_a_rank_badge() -> None:
+    im = shot("home-menu")
+    if im and play.rank_shape(im) is None:
+        FAILS.append("home menu: no rank badge found")
 
 
 def test_package_name_parsing() -> None:
