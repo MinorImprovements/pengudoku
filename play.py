@@ -299,8 +299,12 @@ CLOSE_SURROUND_DARK = 110
 # How much of the button's middle is the white cross. The cross is thin, so this is low; the
 # measured X on the Lords Mobile interstitial carries 0.29 of white in its middle.
 CLOSE_WHITE_FLOOR = 0.10
-# Where a way out is allowed to be, as fractions of the screen.
-CLOSE_MIN_X = 0.60
+# Where a way out is allowed to be, as fractions of the screen. Either top corner, because the
+# playable adverts put their dismiss arrow on the left: the Lords Mobile interstitial's X is at
+# (1016,153) and the Raid: Shadow Legends playable's arrow is at (94,178). Nothing in the middle,
+# where the advert's own buttons are - SELECT, Install, Open App.
+CLOSE_RIGHT_X = 0.60
+CLOSE_LEFT_X = 0.25
 CLOSE_MAX_Y = 0.30
 
 
@@ -330,7 +334,9 @@ def close_button(im):
         if abs(bw - bh) > 0.35 * max(bw, bh):
             continue
         cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
-        if cx < w * CLOSE_MIN_X or cy > h * CLOSE_MAX_Y:
+        if cy > h * CLOSE_MAX_Y:
+            continue
+        if not (cx > w * CLOSE_RIGHT_X or cx < w * CLOSE_LEFT_X):
             continue
         # The cross sits on a dark chip. This is what separates it from the game's own pause
         # button, which is also a small white glyph in the top right - but on pale blue.

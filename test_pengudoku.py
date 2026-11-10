@@ -432,12 +432,31 @@ def test_the_adverts_close_button_is_found() -> None:
         check("no menu button on an advert", play.menu_button(im), None)
 
 
+def test_a_playable_advert_closes_from_the_top_left() -> None:
+    """The playable adverts put their dismiss arrow on the *left*.
+
+    A Raid: Shadow Legends playable ran with a white arrow-in-circle at (94,178) and a big gold
+    SELECT button in the middle. The detector only looked in the top right, found nothing, and
+    the driver spent its whole run printing "nothing recognised; pressing Back". Either top
+    corner is allowed now - and nothing in the middle, which is where every advert keeps its own
+    button: SELECT, Install, Open App.
+    """
+    im = shot("playable-ad-close-top-left")
+    if im:
+        got = play.close_button(im)
+        if got is None or abs(got[0] - 94) > 40 or abs(got[1] - 178) > 40:
+            FAILS.append(f"playable advert: close at {got}, wanted near (94, 178)")
+        check("no board on a playable advert", B.read_board(im), None)
+
+
 def test_no_close_button_on_the_games_own_screens() -> None:
     """The game's pause button is also a small white glyph in the top right corner.
 
     It sits on pale blue rather than on a dark chip, which is what the surround test is for.
     """
-    for name in ("home-menu", "lvl2-4x4-one-placed", "lvl1-5x5-tutorial", "tiktok-signup-ad"):
+    for name in ("home-menu", "lvl2-4x4-one-placed", "lvl1-5x5-tutorial", "tiktok-signup-ad",
+                 "lvl-6x6-with-chrome", "you-win-dialog-over-a-board",
+                 "in-level-title-in-the-rank-band"):
         im = shot(name)
         if im:
             check(f"no close button on {name}", play.close_button(im), None)
