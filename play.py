@@ -1,0 +1,411 @@
+#!/usr/bin/env python3
+"""Plays Pengudoku over adb: reads the board, solves it, places the penguins.
+
+    python3 -I play.py 10            # play up to 10 levels
+    python3 -I play.py 10 /tmp/frames   # and keep a frame of every board it reads
+
+The game's own rules, stated on its rule banner, are in board.py. This file is about getting
+them onto the phone without hurting anything, and most of it is about advertisements.
+
+Why the advertisements get this much attention: tapping a cell during the tutorial threw an
+interstitial which launched TikTok's account-signup flow and asked for a birthdate. A driver that
+keeps tapping coordinates while that is on screen is typing into somebody else's signup form. So
+the rule here is stronger than "avoid the ad button" - it is that **every tap must name the thing
+it is aimed at**, and the only things with names are:
+
+  * the middle of a cell of a board that has actually been found in the pixels,
+  * a menu button that has actually been found in the pixels,
+  * a close button that has actually been found in the pixels,
+  * the Back key.
+
+There is no fallback that taps a remembered coordinate, because a remembered coordinate is
+exactly what becomes dangerous the moment the screen is not what it was.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import board as B  # noqa: E402
+
+GAME = "gg.dolly.pengudoku"
+# The activity the game itself runs in. This matters more than it looks: the advertisements run
+# *inside the game's own package* -
+#
+#   gg.dolly.pengudoku/com.fyber.inneractive.sdk.activities.InneractiveFullscreenAdActivity
+#
+# so a check on the package name alone reports the game as happily in front while a full-screen
+# advert for something else is on the glass. Being a Unity game, the real thing runs in a
+# UnityPlayerActivity and every advertisement SDK brings its own activity, which is what tells
+# them apart.
+GAME_ACTIVITY = "unityplayeractivity"
+
+
+def _find_adb() -> str:
+    """Where adb is, which is not necessarily on the PATH - see the Eatventure driver."""
+    found = shutil.which("adb")
+    if found:
+        return found
+    known = os.path.expanduser("~/android-sdk/platform-tools/adb")
+    return known if os.path.exists(known) else "adb"
+
+
+ADB = _find_adb()
+
+# The menu's big button - PLAY on a fresh level, CONTINUE on a resumed one. Found by colour and
+# by being much wider than tall, which is what separates it from the board's purple cells.
+MENU_MIN_W = 240
+MENU_ASPECT = 2.0
+# How long to let the board's entrance animation finish. The cells scale up as they appear, and a
+# frame caught mid-animation has cells of the wrong size, which the reader correctly refuses.
+SETTLE = 2.5
+# Between the two taps of a double-tap, and between placements.
+DOUBLE_GAP = 0.08
+PLACE_PAUSE = 0.45
+
+
+def sh(*args: str, timeout: float = 40) -> str:
+    out = subprocess.run([ADB, *args], capture_output=True, timeout=timeout, text=True)
+    return out.stdout
+
+
+def frame(keep: str | None = None):
+    """The screen now, retrying once if the capture comes back truncated."""
+    from PIL import Image
+
+    for attempt in (1, 2):
+        raw = subprocess.run(
+            [ADB, "exec-out", "screencap", "-p"], capture_output=True, timeout=40
+        ).stdout
+        path = "/tmp/pengudoku-frame.png"
+        with open(path, "wb") as f:
+            f.write(raw)
+        try:
+            im = Image.open(path).convert("RGB")
+        except Exception as exc:  # a truncated capture is worth one more go
+            print(f"  capture {attempt} unreadable ({exc}); retrying", flush=True)
+            time.sleep(1.0)
+            continue
+        if keep:
+            im.save(keep)
+        return im
+    raise RuntimeError("could not read the screen twice in a row")
+
+
+def foreground() -> str:
+    for line in sh("shell", "dumpsys", "window").splitlines():
+        if "mCurrentFocus" in line:
+            return line.strip()
+    return ""
+
+
+def package_of(focus: str) -> str | None:
+    """The package name out of a mCurrentFocus line, if there is one."""
+    for token in focus.replace("}", " ").split():
+        if "/" in token and "." in token:
+            return token.split("/")[0]
+    return None
+
+
+def activity_of(focus: str) -> str | None:
+    """The activity name out of a mCurrentFocus line, if there is one."""
+    for token in focus.replace("}", " ").split():
+        if "/" in token and "." in token:
+            return token.split("/", 1)[1]
+    return None
+
+
+def playable(focus: str | None = None) -> bool:
+    """Whether the game's own screen is in front - not an advert wearing its package name."""
+    focus = foreground() if focus is None else focus
+    if package_of(focus) != GAME:
+        return False
+    act = activity_of(focus) or ""
+    return GAME_ACTIVITY in act.lower()
+
+
+def back() -> None:
+    sh("shell", "input", "keyevent", "KEYCODE_BACK")
+
+
+def tap(x: int, y: int, why: str) -> None:
+    print(f"    tap ({x},{y}) - {why}", flush=True)
+    sh("shell", "input", "tap", str(x), str(y))
+
+
+def double_tap(x: int, y: int, why: str) -> None:
+    """Two taps in one shell call, because the game wants a double-tap to place a penguin.
+
+    One call rather than two, since two round trips through adb are far enough apart that the
+    game reads them as two separate taps - which is the gesture for excluding a cell, twice, and
+    leaves the board marked up instead of played.
+    """
+    print(f"    double-tap ({x},{y}) - {why}", flush=True)
+    sh("shell", f"input tap {x} {y}; input tap {x} {y}")
+
+
+# ---------------------------------------------------------------- advertisements
+
+
+def ensure_game(tries: int = 4) -> bool:
+    """Gets the game back in front, and refuses to do anything else until it is.
+
+    Back first, because that is what dismisses an interstitial and what backs out of whatever an
+    interstitial has launched. If Back will not do it - TikTok's signup took two presses and then
+    sat on its splash screen - the intruder is stopped outright and the game relaunched. Stopping
+    another app is heavy-handed, and it is still the gentlest thing that reliably works: the
+    alternative is a driver tapping coordinates into a stranger's form.
+    """
+    for attempt in range(1, tries + 1):
+        focus = foreground()
+        if GAME in focus:
+            return True
+        who = package_of(focus) or "something"
+        print(f"  {who} is in front, not the game (attempt {attempt})", flush=True)
+        if attempt < tries:
+            back()
+            time.sleep(2.0)
+            continue
+        if who and who != GAME and "." in who:
+            print(f"  stopping {who} and relaunching the game", flush=True)
+            sh("shell", "am", "force-stop", who)
+        sh(
+            "shell", "monkey", "-p", GAME,
+            "-c", "android.intent.category.LAUNCHER", "1",
+        )
+        time.sleep(5.0)
+    return GAME in foreground()
+
+
+def menu_button(im):
+    """The menu's PLAY or CONTINUE button, by colour and by being wide."""
+    def purple(p):
+        r, g, b = p[0], p[1], p[2]
+        return 120 < r < 215 and 80 < g < 170 and b > 200 and b - g > 50
+
+    best = None
+    for x0, x1, y0, y1, _n in B.blobs(im, purple, min_points=100):
+        bw, bh = x1 - x0, y1 - y0
+        if bw < MENU_MIN_W or bh <= 0 or bw / bh < MENU_ASPECT:
+            continue
+        if best is None or bw * bh > best[2]:
+            best = ((x0 + x1) // 2, (y0 + y1) // 2, bw * bh)
+    return (best[0], best[1]) if best else None
+
+
+CLOSE_MIN_SIDE = 18
+CLOSE_MAX_SIDE = 70
+# How dark the chip behind the cross must be.
+CLOSE_SURROUND_DARK = 110
+# How much of the button's middle is the white cross. The cross is thin, so this is low; the
+# measured X on the Lords Mobile interstitial carries 0.29 of white in its middle.
+CLOSE_WHITE_FLOOR = 0.10
+# Where a way out is allowed to be, as fractions of the screen.
+CLOSE_MIN_X = 0.60
+CLOSE_MAX_Y = 0.30
+
+
+def close_button(im):
+    """The X that shuts an advertisement, whatever colour it has been painted.
+
+    The first version of this looked for a red square, borrowed from the Eatventure driver. The
+    advertisement that actually turned up has a *near-black* X - measured (33,31,20) with a white
+    cross on it - so the colour was the wrong thing to key on. What every one of these has in
+    common is the shape and the place: a small square in the top right-hand corner with a white
+    cross in the middle of it.
+
+    So the test is dark-or-red, square, small, top right, white in the middle. Deliberately
+    narrow on position, because a false positive here means tapping an unidentified coordinate on
+    somebody's advert, and the one thing on this screen that must never be pressed is the
+    "Open App" button at the bottom.
+    """
+    px = im.load()
+    w, h = im.size
+    best = None
+    for x0, x1, y0, y1, _n in B.blobs(im, lambda p: min(p) > 215, min_points=8):
+        bw, bh = x1 - x0, y1 - y0
+        if not (CLOSE_MIN_SIDE <= bw <= CLOSE_MAX_SIDE):
+            continue
+        if not (CLOSE_MIN_SIDE <= bh <= CLOSE_MAX_SIDE):
+            continue
+        if abs(bw - bh) > 0.35 * max(bw, bh):
+            continue
+        cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+        if cx < w * CLOSE_MIN_X or cy > h * CLOSE_MAX_Y:
+            continue
+        # The cross sits on a dark chip. This is what separates it from the game's own pause
+        # button, which is also a small white glyph in the top right - but on pale blue.
+        ring = []
+        for dx in range(-bw, bw + 1, 4):
+            for dy in (-bh - 6, bh + 6):
+                x, y = cx + dx, cy + dy
+                if 0 <= x < w and 0 <= y < h:
+                    ring.append(px[x, y])
+        if not ring:
+            continue
+        if sum(1 for p in ring if max(p) < CLOSE_SURROUND_DARK) / len(ring) < 0.6:
+            continue
+        if best is None or cy < best[1]:
+            best = (cx, cy)
+    return best
+
+
+# ---------------------------------------------------------------- playing
+
+
+def place_all(bd, solution) -> int:
+    """Double-taps every cell of the solution not already holding a penguin.
+
+    The screen is re-checked before every single tap, not once at the start. The advertisements
+    here are on a timer rather than tied to finishing a board, so one can arrive between the
+    second and third penguin of a four-penguin answer - and the taps that followed would land on
+    whatever the advert put in that spot.
+
+    Giving up half-way through is safe and needs no repair work: the penguins already placed are
+    read back as givens on the next pass, and the solver builds the rest of the answer around
+    them. That is the same givens logic that was added for the boards which start with a penguin
+    already on them, doing a second job for free.
+    """
+    done = 0
+    for r, c in solution:
+        if (r, c) in bd.penguins:
+            continue
+        if not playable():
+            print(f"    stopping after {done}: the game's screen is no longer in front",
+                  flush=True)
+            return done
+        x, y = bd.centres[(r, c)]
+        double_tap(x, y, f"penguin at row {r + 1}, column {c + 1}")
+        done += 1
+        time.sleep(PLACE_PAUSE)
+    return done
+
+
+def play_one(keep: str | None = None) -> str:
+    """One pass: read whatever is on screen and do the one thing that fits it.
+
+    Returns a word describing what happened, which the caller uses to decide whether progress is
+    being made. Every branch either names what it is tapping or taps nothing.
+    """
+    if not ensure_game():
+        return "lost the game"
+    focus = foreground()
+    if not playable(focus):
+        # The game's package is in front but not the game: an advertisement SDK has put a
+        # full-screen activity on top. Shut it by its X if one can be found, otherwise Back.
+        print(f"  an advert is up ({activity_of(focus)})", flush=True)
+        # Back first, and the X only if Back will not do it. This order is the other way round
+        # from how it was written, and the log is why: tapping an X at (672,548) on an AdMob
+        # interstitial is what launched TikTok, which then took four Back presses and a
+        # force-stop to get out of. Whether that X was mis-detected or was a decoy - the sort
+        # that opens the store instead of closing the advert - Back cannot do either, so it is
+        # the move to try first and the X is the fallback rather than the plan.
+        back()
+        time.sleep(1.8)
+        if playable():
+            return "backed out of an advert"
+        im = frame(keep)
+        shut = close_button(im)
+        if shut is not None:
+            tap(shut[0], shut[1], "the advert's close button, Back having failed")
+            time.sleep(2.0)
+            return "closed an advert"
+        print("  Back did not shift it and no close button found; waiting", flush=True)
+        time.sleep(2.5)
+        return "waited out an advert"
+    im = frame(keep)
+
+    bd = B.read_board(im)
+    if bd is not None:
+        missing = bd.unreadable()
+        if missing:
+            # A board is there but not wholly legible - usually caught mid-animation. Say so and
+            # look again rather than solving a board with holes in it.
+            print(f"  {bd.rows}x{bd.cols} board, {len(missing)} cell(s) unreadable; waiting",
+                  flush=True)
+            time.sleep(SETTLE)
+            return "unreadable"
+        print(f"  {bd.rows}x{bd.cols} board, {bd.region_count} colours, "
+              f"{len(bd.penguins)} already placed: {bd}", flush=True)
+        if bd.region_count != bd.rows:
+            # Worth refusing rather than guessing: every board seen has one colour per row.
+            print(f"  {bd.region_count} colours on a {bd.rows}-row board; not touching it",
+                  flush=True)
+            return "odd board"
+        solution = B.solve(bd)
+        if solution is None:
+            print("  no solution - the reading is probably wrong; leaving it alone", flush=True)
+            return "unsolved"
+        print(f"  solution: {solution}", flush=True)
+        placed = place_all(bd, solution)
+        return "solved" if placed else "already done"
+
+    # No board. Either a menu, a dialog, or an advertisement.
+    shut = close_button(im)
+    if shut is not None:
+        tap(shut[0], shut[1], "close an offer or dialog")
+        time.sleep(1.5)
+        return "closed"
+    go = menu_button(im)
+    if go is not None:
+        tap(go[0], go[1], "the menu's play button")
+        time.sleep(SETTLE + 2.0)
+        return "started"
+    # Nothing identifiable. Back is the only safe move, and it is also what dismisses the
+    # interstitials this game shows between levels.
+    print("  nothing recognised on screen; pressing Back", flush=True)
+    back()
+    time.sleep(2.0)
+    return "backed out"
+
+
+def main() -> int:
+    import fcntl
+
+    handle = open("/tmp/pengudoku.lock", "w")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("another pengudoku driver already has the phone", flush=True)
+        return 1
+    handle.write(str(os.getpid()))
+    handle.flush()
+
+    levels = int(sys.argv[1]) if len(sys.argv) > 1 else 5
+    keep_dir = sys.argv[2] if len(sys.argv) > 2 else None
+    if keep_dir:
+        os.makedirs(keep_dir, exist_ok=True)
+
+    solved = 0
+    barren = 0
+    kept = 0
+    while solved < levels and barren < 12:
+        keep = None
+        if keep_dir:
+            kept += 1
+            keep = f"{keep_dir}/f{kept:03d}.png"
+        what = play_one(keep)
+        if what == "solved":
+            solved += 1
+            barren = 0
+            print(f"  == level {solved} of {levels} placed", flush=True)
+            time.sleep(SETTLE + 1.5)
+        elif what in ("started", "closed", "backed out", "unreadable", "already done"):
+            barren += 1
+        else:
+            barren += 1
+        if what == "lost the game":
+            print("  could not get the game back in front; stopping", flush=True)
+            break
+    print(f"placed {solved} level(s)", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

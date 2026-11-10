@@ -1,0 +1,442 @@
+#!/usr/bin/env python3
+"""Tests for reading and solving Pengudoku boards.
+
+    python3 -I test_pengudoku.py
+
+No device needed. Screen reading is checked against real screenshots in pengu_screens/, and the
+tests fail if anything tries to touch the phone.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import board as B  # noqa: E402
+import play  # noqa: E402
+
+FAILS: list[str] = []
+SHOTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pengu_screens")
+
+
+def check(name: str, got, want) -> None:
+    if got != want:
+        FAILS.append(f"{name}: got {got!r}, wanted {want!r}")
+
+
+def shot(name: str):
+    from PIL import Image
+
+    path = os.path.join(SHOTS, name + ".png")
+    if not os.path.exists(path):
+        FAILS.append(f"missing screenshot {name}.png")
+        return None
+    return Image.open(path).convert("RGB")
+
+
+def verify(bd, solution) -> list[str]:
+    """Checks a solution against the three rules the game states, independently of the solver.
+
+    Written out separately on purpose. The solver and the checker agreeing is worth something
+    only if they are not the same code - a solver that enforces a rule it invented would
+    otherwise validate itself.
+    """
+    if solution is None:
+        return ["no solution"]
+    errs = []
+    if len(solution) != bd.region_count:
+        errs.append(f"{len(solution)} penguins for {bd.region_count} colours")
+    if len({r for r, _ in solution}) != len(solution):
+        errs.append("two penguins share a row")
+    if len({c for _, c in solution}) != len(solution):
+        errs.append("two penguins share a column")
+    if len({bd.regions[r][c] for r, c in solution}) != len(solution):
+        errs.append("two penguins share a colour")
+    for i, (r, c) in enumerate(solution):
+        for r2, c2 in solution[i + 1:]:
+            if abs(r - r2) <= 1 and abs(c - c2) <= 1:
+                errs.append(f"{(r, c)} touches {(r2, c2)}")
+    for p in sorted(bd.penguins):
+        if p not in solution:
+            errs.append(f"ignores the penguin already placed at {p}")
+    return errs
+
+
+# ---------------------------------------------------------------- reading
+
+
+def test_reads_a_four_by_four() -> None:
+    im = shot("lvl2-4x4-one-placed")
+    if not im:
+        return
+    bd = B.read_board(im)
+    if bd is None:
+        FAILS.append("4x4: no board found")
+        return
+    check("4x4 rows", bd.rows, 4)
+    check("4x4 cols", bd.cols, 4)
+    check("4x4 colours", bd.region_count, 4)
+    check("4x4 regions", str(bd), "AaBB/CABB/CDDD/CDDD")
+    check("4x4 penguin", sorted(bd.penguins), [(0, 1)])
+    check("4x4 all legible", bd.unreadable(), [])
+
+
+def test_reads_a_five_by_five() -> None:
+    """A different size, read with no configuration change - which is the whole point.
+
+    This board also corrected a miscount by eye: counting its colours off the screenshot by
+    looking gave four, and there are five. Two of the regions are pinks a shade apart.
+    """
+    im = shot("lvl1-5x5-tutorial")
+    if not im:
+        return
+    bd = B.read_board(im)
+    if bd is None:
+        FAILS.append("5x5: no board found")
+        return
+    check("5x5 rows", bd.rows, 5)
+    check("5x5 cols", bd.cols, 5)
+    check("5x5 colours", bd.region_count, 5)
+    check("5x5 penguin", sorted(bd.penguins), [(0, 2)])
+    check("5x5 all legible", bd.unreadable(), [])
+
+
+def test_one_colour_per_row() -> None:
+    """Every board seen has as many colours as it has rows, and the driver relies on it."""
+    for name in ("lvl2-4x4-one-placed", "lvl1-5x5-tutorial", "lvl-6x6-with-chrome"):
+        im = shot(name)
+        if im:
+            bd = B.read_board(im)
+            if bd and bd.region_count != bd.rows:
+                FAILS.append(f"{name}: {bd.region_count} colours for {bd.rows} rows")
+
+
+def test_chrome_is_not_mistaken_for_a_row() -> None:
+    """The undo and pause buttons are rounded squares of flat colour, 136x144.
+
+    On a six-by-six board that is exactly a cell's size, so they pass every test about shape and
+    colour and added a phantom seventh row 656 pixels above the real first one - the reader
+    reported a 7x6 board and refused to play it. What they cannot fake is standing one pitch away
+    from the rest of the grid, which is what the evenly-spaced filter checks.
+    """
+    im = shot("lvl-6x6-with-chrome")
+    if not im:
+        return
+    bd = B.read_board(im)
+    if bd is None:
+        FAILS.append("6x6: no board found")
+        return
+    check("6x6 rows", bd.rows, 6)
+    check("6x6 cols", bd.cols, 6)
+    check("6x6 square", bd.rows == bd.cols, True)
+    check("6x6 all legible", bd.unreadable(), [])
+
+
+def test_sizes_seen_so_far() -> None:
+    """Three different board sizes read with no configuration between them."""
+    sizes = []
+    for name in ("lvl2-4x4-one-placed", "lvl1-5x5-tutorial", "lvl-6x6-with-chrome"):
+        im = shot(name)
+        if im:
+            bd = B.read_board(im)
+            sizes.append(bd.rows if bd else None)
+    check("4, 5 and 6 all read", sizes, [4, 5, 6])
+
+
+def test_no_board_where_there_is_none() -> None:
+    """A menu is not a board, and neither is somebody else's signup form.
+
+    This is the test that matters most for safety. read_board returning None is what stops the
+    driver tapping cell coordinates at a screen that has no cells.
+    """
+    for name in ("home-menu", "tiktok-signup-ad"):
+        im = shot(name)
+        if im:
+            check(f"no board on {name}", B.read_board(im), None)
+
+
+# ---------------------------------------------------------------- solving
+
+
+def test_solutions_obey_the_rules() -> None:
+    for name in ("lvl2-4x4-one-placed", "lvl1-5x5-tutorial", "lvl-6x6-with-chrome"):
+        im = shot(name)
+        if not im:
+            continue
+        bd = B.read_board(im)
+        if bd is None:
+            FAILS.append(f"{name}: no board found")
+            continue
+        errs = verify(bd, B.solve(bd))
+        if errs:
+            FAILS.append(f"{name}: " + "; ".join(errs))
+
+
+def solvable_board(n: int, penguins=frozenset()):
+    """A board of any size with a guaranteed answer, built back to front.
+
+    A valid placement is chosen first and every remaining cell is then given to its nearest
+    chosen cell, so each region contains exactly one of them. That makes the answer known by
+    construction, which is what a test of a solver needs - an arbitrary-looking layout is just as
+    likely to be impossible, and telling those two cases apart by eye is how the first version of
+    these tests went wrong.
+
+    The columns are the odd ones then the even ones, which keeps consecutive rows at least two
+    columns apart and so satisfies "penguins cannot touch" for every n from four up. The obvious
+    even-then-odd order does not: at n=4 it puts rows 1 and 2 diagonally adjacent.
+    """
+    cols = [c for c in range(n) if c % 2] + [c for c in range(n) if not c % 2]
+    picks = [(r, cols[r]) for r in range(n)]
+    regions: list[list[int | None]] = [[None] * n for _ in range(n)]
+    for i, (r, c) in enumerate(picks):
+        regions[r][c] = i
+    for r in range(n):
+        for c in range(n):
+            if regions[r][c] is None:
+                regions[r][c] = min(
+                    range(n), key=lambda k: abs(picks[k][0] - r) + abs(picks[k][1] - c)
+                )
+    bd = B.Board(
+        rows=n, cols=n, regions=regions, penguins=set(penguins),
+        centres={(r, c): (c, r) for r in range(n) for c in range(n)}, side=100,
+    )
+    return bd, picks
+
+
+def test_the_generated_fixtures_are_sound() -> None:
+    """The construction above must really satisfy the rules, or every test using it is noise."""
+    for n in range(4, 11):
+        _bd, picks = solvable_board(n)
+        for i, (r, c) in enumerate(picks):
+            for r2, c2 in picks[i + 1:]:
+                if abs(r - r2) <= 1 and abs(c - c2) <= 1:
+                    FAILS.append(f"fixture {n}x{n}: {(r, c)} touches {(r2, c2)}")
+        if len({c for _, c in picks}) != n:
+            FAILS.append(f"fixture {n}x{n}: columns repeat")
+
+
+def test_placed_penguins_are_givens() -> None:
+    """A penguin already on the board constrains the answer; it is not a suggestion.
+
+    The solver originally ignored them and happened to agree on the first two real boards, which
+    is the kind of luck that hides a bug until the day it costs a wrong tap.
+    """
+    for n in (4, 5, 6, 7):
+        _bd, picks = solvable_board(n)
+        given = picks[n // 2]
+        bd, _ = solvable_board(n, penguins={given})
+        sol = B.solve(bd)
+        if sol is None:
+            FAILS.append(f"givens {n}x{n}: no solution found")
+            continue
+        if given not in sol:
+            FAILS.append(f"givens {n}x{n}: solution {sol} drops the penguin at {given}")
+        errs = verify(bd, sol)
+        if errs:
+            FAILS.append(f"givens {n}x{n}: " + "; ".join(errs))
+
+
+def test_a_contradictory_board_is_refused() -> None:
+    """Two penguins already sharing a row means the reading is wrong. Refuse, do not repair."""
+    bd = B.Board(
+        rows=4, cols=4,
+        regions=[[0, 0, 1, 1], [2, 0, 1, 1], [2, 3, 3, 3], [2, 3, 3, 3]],
+        penguins={(0, 0), (0, 2)},
+        centres={(r, c): (c, r) for r in range(4) for c in range(4)},
+        side=100,
+    )
+    check("contradictory board refused", B.solve(bd), None)
+
+
+def test_the_touching_rule_is_enforced() -> None:
+    """A board whose only row/column answer needs two penguins adjacent has no answer.
+
+    Two regions split left and right down a 2x2: the only way to take one from each without
+    sharing a row or column puts them diagonally adjacent, which the game forbids.
+    """
+    bd = B.Board(
+        rows=2, cols=2,
+        regions=[[0, 1], [0, 1]],
+        penguins=set(),
+        centres={(r, c): (c, r) for r in range(2) for c in range(2)},
+        side=100,
+    )
+    check("touching refused", B.solve(bd), None)
+    # And allowed, if the rule is turned off - so the test is about the rule, not about the board
+    # being impossible for some other reason.
+    if B.solve(bd, touching_allowed=True) is None:
+        FAILS.append("touching: board is impossible even with the rule off")
+
+
+def test_solves_bigger_boards() -> None:
+    """Sizes the game has not shown yet, so the solver is not quietly tuned to small ones."""
+    for n in range(4, 13):
+        bd, picks = solvable_board(n)
+        sol = B.solve(bd)
+        errs = verify(bd, sol)
+        if errs:
+            FAILS.append(f"{n}x{n}: " + "; ".join(errs))
+
+
+def test_diagonal_stripes_are_impossible_on_even_boards() -> None:
+    """A board of diagonal stripes has an answer only when it has an odd number of rows.
+
+    This was the first attempt at a fixture for the test above, and it failed at 6, 8 and 10
+    while passing at 7 and 9. The solver was right and the fixture was wrong: taking one cell per
+    anti-diagonal with one per row and one per column is a complete mapping of the integers
+    modulo n, and those exist only for odd n. Kept as a test, because it is a case where the
+    correct answer is "no answer" and a solver that invents one would pass everything else here.
+    """
+    for n in (4, 6, 8, 10):
+        regions = [[(r + c) % n for c in range(n)] for r in range(n)]
+        bd = B.Board(
+            rows=n, cols=n, regions=regions, penguins=set(),
+            centres={(r, c): (c, r) for r in range(n) for c in range(n)}, side=100,
+        )
+        check(f"{n}x{n} stripes have no answer", B.solve(bd, touching_allowed=True), None)
+    # And odd ones do, which is what makes the point about the parity rather than about stripes.
+    for n in (5, 7, 9):
+        regions = [[(r + c) % n for c in range(n)] for r in range(n)]
+        bd = B.Board(
+            rows=n, cols=n, regions=regions, penguins=set(),
+            centres={(r, c): (c, r) for r in range(n) for c in range(n)}, side=100,
+        )
+        if B.solve(bd, touching_allowed=True) is None:
+            FAILS.append(f"{n}x{n} stripes: expected an answer for an odd board")
+
+
+# ---------------------------------------------------------------- advertisements
+
+
+def test_the_menu_button_is_found() -> None:
+    im = shot("home-menu")
+    if im:
+        got = play.menu_button(im)
+        if got is None or abs(got[0] - 540) > 40 or abs(got[1] - 1292) > 40:
+            FAILS.append(f"menu button: got {got}, wanted near (540, 1292)")
+
+
+def test_nothing_is_tappable_on_someone_elses_app() -> None:
+    """The screenshot that caused all this: an interstitial launched TikTok's signup form.
+
+    Nothing on it may be identified as a board, a menu button or a close button, because every
+    tap this driver makes has to name what it is aimed at. With all three returning nothing, the
+    only move left is the Back key - and ensure_game refuses to be here at all, since the
+    foreground package is not the game.
+    """
+    im = shot("tiktok-signup-ad")
+    if im:
+        check("no board", B.read_board(im), None)
+        check("no menu button", play.menu_button(im), None)
+        check("no close button", play.close_button(im), None)
+
+
+def test_a_board_is_not_mistaken_for_a_menu_button() -> None:
+    """The boards have purple cells; the menu button is purple. Shape is what parts them."""
+    for name in ("lvl2-4x4-one-placed",):
+        im = shot(name)
+        if im:
+            check(f"no menu button on {name}", play.menu_button(im), None)
+
+
+def test_an_advert_inside_the_games_own_package() -> None:
+    """The advertisements run under the game's package name, which breaks the obvious check.
+
+        gg.dolly.pengudoku/com.fyber.inneractive.sdk.activities.InneractiveFullscreenAdActivity
+
+    A driver testing only the package would call that "the game is in front" and tap cell
+    coordinates onto a full-screen advert for something else. Being a Unity game, the real thing
+    runs in a UnityPlayerActivity and every advertisement SDK brings its own activity.
+    """
+    real = ("mCurrentFocus=Window{1 u0 gg.dolly.pengudoku/"
+            "com.google.firebase.MessagingUnityPlayerActivity}")
+    advert = ("mCurrentFocus=Window{2 u0 gg.dolly.pengudoku/"
+              "com.fyber.inneractive.sdk.activities.InneractiveFullscreenAdActivity}")
+    check("the game is playable", play.playable(real), True)
+    check("an advert is not", play.playable(advert), False)
+    # Both report the same package, which is exactly why the package test is not enough.
+    check("same package either way", play.package_of(advert), play.package_of(real))
+
+
+def test_the_adverts_close_button_is_found() -> None:
+    """A real interstitial, captured while it was up.
+
+    Its X is near-black - measured (33,31,20) with a white cross on it - so the first version of
+    this detector, which looked for a *red* square borrowed from the Eatventure driver, missed it
+    entirely. The dark chip also merges with the advert's black letterboxing, so keying on the
+    chip failed too. What works is the white cross itself, 32x32, with a dark surround.
+    """
+    im = shot("interstitial-lords-mobile")
+    if im:
+        got = play.close_button(im)
+        if got is None or abs(got[0] - 1016) > 40 or abs(got[1] - 153) > 40:
+            FAILS.append(f"advert close: got {got}, wanted near (1016, 153)")
+        # And the advert offers nothing else to tap. The "Open App" button at the bottom is the
+        # one thing on this screen that must never be pressed.
+        check("no board on an advert", B.read_board(im), None)
+        check("no menu button on an advert", play.menu_button(im), None)
+
+
+def test_no_close_button_on_the_games_own_screens() -> None:
+    """The game's pause button is also a small white glyph in the top right corner.
+
+    It sits on pale blue rather than on a dark chip, which is what the surround test is for.
+    """
+    for name in ("home-menu", "lvl2-4x4-one-placed", "lvl1-5x5-tutorial", "tiktok-signup-ad"):
+        im = shot(name)
+        if im:
+            check(f"no close button on {name}", play.close_button(im), None)
+
+
+def test_package_name_parsing() -> None:
+    """ensure_game decides what to force-stop from this string, so it had better be right."""
+    check(
+        "game focus",
+        play.package_of(
+            "mCurrentFocus=Window{10add29 u0 gg.dolly.pengudoku/"
+            "com.google.firebase.MessagingUnityPlayerActivity}"
+        ),
+        "gg.dolly.pengudoku",
+    )
+    check(
+        "intruder focus",
+        play.package_of(
+            "mCurrentFocus=Window{3ac940b u0 com.zhiliaoapp.musically/"
+            "com.ss.android.ugc.aweme.splash.SplashActivity}"
+        ),
+        "com.zhiliaoapp.musically",
+    )
+    check("nothing in front", play.package_of("mCurrentFocus=null"), None)
+
+
+# ---------------------------------------------------------------- harness
+
+
+def run() -> int:
+    """Every test gets a dead phone: adb raises, so a stray tap fails loudly."""
+
+    def dead(*args: str, timeout: float = 40) -> str:
+        raise AssertionError(f"a test tried to touch the phone: {args}")
+
+    play.sh = dead
+    play.frame = lambda keep=None: (_ for _ in ()).throw(
+        AssertionError("a test tried to capture the screen")
+    )
+
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    for fn in tests:
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001 - a crash is a failure like any other
+            FAILS.append(f"{fn.__name__}: raised {exc!r}")
+
+    print(f"{len(tests)} tests, {len(FAILS)} failure(s)")
+    for f in FAILS:
+        print(f"  FAIL {f}")
+    return 1 if FAILS else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(run())
