@@ -46,6 +46,9 @@ GAME = "gg.dolly.pengudoku"
 # them apart.
 GAME_ACTIVITY = "unityplayeractivity"
 
+# Consecutive passes spent on an advert, so the driver knows when Back has had enough chances.
+_ad_passes = 0
+
 
 def _find_adb() -> str:
     """Where adb is, which is not necessarily on the PATH - see the Eatventure driver."""
@@ -69,6 +72,19 @@ SETTLE = 2.5
 # video advert runs for half a minute and arms its skip control part way through: waiting it out
 # is the right behaviour, and the ordinary barren count ended a run that was doing just that.
 AD_PATIENCE = 45
+# How many passes of pressing Back before the game is simply restarted.
+#
+# Nothing on an advert is ever tapped. That is a policy, arrived at after trying the other way:
+# the close control was hunted visually and the hunt was wrong on two of the four advertisement
+# networks met. Tapping an X on an AdMob interstitial launched TikTok's signup form; a tap on
+# another led to a Google Play install sheet; and on an AppLovin playable the detector picked the
+# white headline "DIGITAL PACKS. REAL CARDS!" - large light letters on a dark background are
+# exactly the pattern a close cross makes - and tapped it forty-five times.
+#
+# Restarting the game clears any advert, takes about six seconds, and cannot press the wrong
+# thing. close_button is kept for what it is good for, which is dialogs inside the game, and for
+# the record of what three real dismiss controls look like.
+AD_BACK_TRIES = 3
 # Between the two taps of a double-tap, and between placements.
 DOUBLE_GAP = 0.08
 PLACE_PAUSE = 0.45
@@ -443,26 +459,29 @@ def play_one(keep: str | None = None) -> str:
         # The game's package is in front but not the game: an advertisement SDK has put a
         # full-screen activity on top. Shut it by its X if one can be found, otherwise Back.
         print(f"  an advert is up ({activity_of(focus)})", flush=True)
-        # Back first, and the X only if Back will not do it. This order is the other way round
-        # from how it was written, and the log is why: tapping an X at (672,548) on an AdMob
-        # interstitial is what launched TikTok, which then took four Back presses and a
-        # force-stop to get out of. Whether that X was mis-detected or was a decoy - the sort
-        # that opens the store instead of closing the advert - Back cannot do either, so it is
-        # the move to try first and the X is the fallback rather than the plan.
+        global _ad_passes
+        _ad_passes += 1
         back()
         time.sleep(1.8)
         if playable():
+            _ad_passes = 0
             return "backed out of an advert", None
-        im = frame(keep)
-        shut = close_button(im)
-        if shut is not None:
-            tap(shut[0], shut[1], "the advert's close button, Back having failed")
-            time.sleep(2.0)
-            return "closed an advert", im
-        print("  Back did not shift it and no close button found; waiting", flush=True)
+        if _ad_passes >= AD_BACK_TRIES:
+            # Nothing on an advert gets tapped. Restarting the game clears any of them, takes
+            # about six seconds, and cannot press the wrong thing - and progress survives it,
+            # which was established the first time TikTok had to be forced off the screen.
+            print(f"  Back has not shifted it in {_ad_passes} passes; "
+                  f"restarting the game instead of tapping the advert", flush=True)
+            sh("shell", "am", "force-stop", GAME)
+            time.sleep(1.5)
+            sh("shell", "monkey", "-p", GAME,
+               "-c", "android.intent.category.LAUNCHER", "1")
+            time.sleep(6.0)
+            _ad_passes = 0
+            return "restarted past an advert", None
+        print("  Back did not shift it; waiting", flush=True)
         time.sleep(2.5)
-        return "waited out an advert", im
-    im = frame(keep)
+        return "waited out an advert", None
 
     # A dialog first. The board behind a YOU WIN sheet is not a board to be played.
     sheet = dialog_panel(im)
@@ -594,7 +613,8 @@ def main() -> int:
             ad_passes = 0
             print(f"  == level {solved} of {levels} placed", flush=True)
             time.sleep(SETTLE + 1.5)
-        elif what in ("closed an advert", "backed out of an advert", "waited out an advert"):
+        elif what in ("closed an advert", "backed out of an advert", "waited out an advert",
+                      "restarted past an advert"):
             # Adverts get their own, far longer allowance. A video advert runs for fifteen or
             # thirty seconds and its skip control only arms part way through, so waiting is the
             # correct behaviour rather than a sign of being stuck - and a run was ended by the

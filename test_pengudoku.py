@@ -509,6 +509,34 @@ def test_the_largest_corner_patch_wins() -> None:
             FAILS.append("playable advert: picked the logo letter again")
 
 
+def test_nothing_on_an_advert_is_tapped() -> None:
+    """The close detector is wrong often enough that adverts are no longer tapped at all.
+
+    On an AppLovin playable it picks (666,400), which is the white headline "DIGITAL PACKS. REAL
+    CARDS!" - large light letters on a dark background are exactly the pattern a close cross
+    makes - and the driver tapped it forty-five times. Earlier, tapping an X on an AdMob
+    interstitial launched TikTok's signup form, and another tap reached a Google Play install
+    sheet.
+
+    So the policy is Back, and then restart the game. This test pins the policy rather than the
+    detector: the advert path must not consult close_button at all.
+    """
+    import inspect
+
+    src = inspect.getsource(play.play_one)
+    advert_part = src.split("# A dialog first.")[0]
+    if "close_button" in advert_part:
+        FAILS.append("the advert path consults close_button again")
+    if "force-stop" not in advert_part:
+        FAILS.append("the advert path no longer restarts the game")
+    # And the false positive is still there to be tapped, if anybody re-enables it.
+    im = shot("applovin-playable-text-false-positive")
+    if im:
+        check("no board on the playable", B.read_board(im), None)
+        if play.close_button(im) is None:
+            FAILS.append("the headline false positive is gone - this test can be simplified")
+
+
 def test_no_close_button_on_the_games_own_screens() -> None:
     """The game's pause button is also a small white glyph in the top right corner.
 
