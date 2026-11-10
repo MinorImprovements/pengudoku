@@ -169,6 +169,35 @@ def test_a_non_square_lattice_is_refused() -> None:
                 FAILS.append(f"{name}: the squareness rule threw away a real board")
 
 
+def test_a_win_dialog_is_not_a_board() -> None:
+    """A finished level puts a YOU WIN sheet over the board, leaving its edges showing.
+
+    The reader found those exposed cells, built a 4x4 lattice from them, and then waited forever
+    for four cells it could not see to become legible. The run stopped having played one level.
+    So a dialog is looked for before a board is read, and the board behind one is left alone.
+    """
+    im = shot("you-win-dialog-over-a-board")
+    if not im:
+        return
+    if play.dialog_panel(im) is None:
+        FAILS.append("win dialog: not detected")
+    go = play.menu_button(im)
+    if go is None or abs(go[0] - 540) > 40 or abs(go[1] - 1512) > 40:
+        FAILS.append(f"win dialog: CONTINUE at {go}, wanted near (540, 1512)")
+
+
+def test_the_board_tray_is_not_a_dialog() -> None:
+    """The board sits on a white tray *larger* than the dialog - 960x956 against 688x704.
+
+    So size cannot separate them and solidity has to: the YOU WIN sheet is 0.51 solid white, the
+    board trays 0.19 to 0.24, and the home menu's panel 0.29.
+    """
+    for name in ("lvl2-4x4-one-placed", "lvl-6x6-with-chrome", "lvl1-5x5-tutorial", "home-menu"):
+        im = shot(name)
+        if im:
+            check(f"no dialog on {name}", play.dialog_panel(im), None)
+
+
 def test_no_board_where_there_is_none() -> None:
     """A menu is not a board, and neither is somebody else's signup form.
 

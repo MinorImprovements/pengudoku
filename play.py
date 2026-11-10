@@ -243,6 +243,39 @@ def rank_shape(im):
     return tuple(bits)
 
 
+# A dialog's white sheet. Size will not do, because the board sits on a white tray that is
+# *larger* than the dialog - 960x956 against 688x704 - so what separates them is how filled in
+# they are. Measured: the YOU WIN sheet is 0.51 solid white, the board trays 0.19 to 0.24, and
+# the home menu's panel 0.29, which is why the floor sits between them.
+DIALOG_MIN_W = 300
+DIALOG_MIN_H = 250
+DIALOG_SOLID = 0.40
+
+
+def dialog_panel(im):
+    """A dialog covering the board, as (x0, x1, y0, y1), or None.
+
+    Needed because a finished level puts a YOU WIN sheet over the board and leaves the board
+    showing around its edges. The reader duly found the exposed cells, built a four-by-four
+    lattice out of them and then waited forever for four cells it could not see to become
+    legible - the run stopped there having played one level.
+
+    So a dialog is checked for before a board is read: whatever is behind one is not a board to
+    be played, it is a board to be left alone.
+    """
+    best = None
+    for x0, x1, y0, y1, n in B.blobs(im, lambda p: min(p) > 235, min_points=200):
+        bw, bh = x1 - x0, y1 - y0
+        if bw < DIALOG_MIN_W or bh < DIALOG_MIN_H:
+            continue
+        cells = max(1, (bw // B.STEP + 1) * (bh // B.STEP + 1))
+        if n / cells < DIALOG_SOLID:
+            continue
+        if best is None or bw * bh > (best[1] - best[0]) * (best[3] - best[2]):
+            best = (x0, x1, y0, y1)
+    return best
+
+
 def menu_button(im):
     """The menu's PLAY or CONTINUE button, by colour and by being wide."""
     def purple(p):
@@ -380,6 +413,19 @@ def play_one(keep: str | None = None) -> str:
         time.sleep(2.5)
         return "waited out an advert"
     im = frame(keep)
+
+    # A dialog first. The board behind a YOU WIN sheet is not a board to be played.
+    sheet = dialog_panel(im)
+    if sheet is not None:
+        go = menu_button(im)
+        if go is not None:
+            tap(go[0], go[1], "CONTINUE on a dialog")
+            time.sleep(SETTLE + 1.5)
+            return "continued"
+        print("  a dialog is up with no button found; pressing Back", flush=True)
+        back()
+        time.sleep(1.5)
+        return "dismissed a dialog"
 
     bd = B.read_board(im)
     if bd is not None:
