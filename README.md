@@ -3,8 +3,10 @@
 Plays *Pengudoku* (`gg.dolly.pengudoku`) over adb: reads the board off the screen, solves it,
 places the penguins.
 
-Verified on a Galaxy S24+ against boards of 4x4, 5x5, 6x6, 7x7 and 8x8, with no configuration
-between them.
+Verified on a Galaxy S24+ against boards of 4x4 through 10x10, with no configuration between
+them. The 9x9 and 10x10 boards were not anticipated - two runs of fifty levels turned up twenty
+of them and the reader took them without a change, which is the measured-geometry approach
+earning its keep.
 
 ## The game
 
