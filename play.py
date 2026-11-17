@@ -33,6 +33,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import board as B  # noqa: E402
+import progress as P  # noqa: E402
 
 GAME = "gg.dolly.pengudoku"
 # The activity the game itself runs in. This matters more than it looks: the advertisements run
@@ -213,11 +214,9 @@ RANK_GRID = 8
 def rank_shape(im):
     """The rank number as a coarse bitmap, or None if the badge is not on screen.
 
-    Deliberately not read as a number. Recognising digits would need templates, and a template
-    for the rank being waited for is the one thing not available in advance - you cannot
-    photograph rank four before reaching it. What *is* known is that the rank only ever goes up,
-    one at a time, so counting the number of times this shape changes is enough to know the rank
-    from a starting point read once by eye.
+    Kept because it is the thing that locates the badge, and because two tests pin down what it
+    does and does not confuse for one. It is **not** what counts promotions any more - see
+    RankTracker for that, and the comment there for why this could not carry the job.
     """
     w, h = im.size
     x0, x1 = w * RANK_BAND[0], w * RANK_BAND[1]
@@ -261,6 +260,66 @@ def rank_shape(im):
             y = int(gy0 + (gy1 - gy0) * (row + 0.5) / RANK_GRID)
             bits.append(1 if min(px[x, y]) > 225 else 0)
     return tuple(bits)
+
+
+# How far the progress bar must fall to mean the rank went up, and how many readings must agree.
+#
+# Promotions are counted off the bar rather than off the rank digit. The digit was tried first,
+# twice, and is the wrong instrument:
+#
+#   * Sampling the glyph on an 8x8 grid is sub-pixel sensitive, and the badge does not render
+#     identically on every screen. The *same* rank 6 digit reads as two shapes one bit apart -
+#     0011110... on a level-complete sheet against 0001110... on the home menu. "Believe a
+#     change only when two frames running agree" does not save it either, because the difference
+#     is a property of which screen is up rather than a momentary wobble, so consecutive frames
+#     of the same screen agree with each other perfectly. It declared a promotion twice in a
+#     hundred levels while the bar climbed steadily from 25% to 53%, and the run stopped two
+#     ranks short claiming it had arrived.
+#   * Nothing about a digit's bitmap says which way the rank moved, so a misread counts as
+#     progress just as readily as real progress does.
+#
+# The bar says both things plainly. Within a rank it only ever climbs, by about half a point a
+# level; on promotion it wraps - measured 91.7% to 0.3% across the one real rank-up captured.
+# A fall of 25 points is a hundred times the reading noise and cannot be anything else.
+RANK_WRAP_DROP = 0.25
+# Two readings, because a frame caught while the menu is animating in can measure a partial bar.
+# Erring here costs an unnoticed promotion and some extra levels, which is the safe direction:
+# the other way round stops a run early and reports a rank that was never reached.
+RANK_WRAP_CONFIRM = 2
+
+
+class RankTracker:
+    """Counts promotions by watching the progress bar wrap from full back to empty.
+
+    Fed every frame the driver already took; frames with no bar on them - every board, every
+    advert - are simply not readings, and the state waits for the next menu.
+    """
+
+    def __init__(self) -> None:
+        self.high: float | None = None   # the fullest the bar has been this rank
+        self.promotions = 0
+        self._low_readings = 0
+
+    def update(self, im) -> bool:
+        """True exactly once per promotion."""
+        fill = P.rank_progress(im)
+        if fill is None:
+            return False
+        if self.high is None or fill >= self.high:
+            self.high = fill
+            self._low_readings = 0
+            return False
+        if self.high - fill >= RANK_WRAP_DROP:
+            self._low_readings += 1
+            if self._low_readings >= RANK_WRAP_CONFIRM:
+                self.high = fill
+                self._low_readings = 0
+                self.promotions += 1
+                return True
+            return False
+        # A small dip: noise on the bar's last pixel, not a wrap.
+        self._low_readings = 0
+        return False
 
 
 # A dialog's white sheet. Size will not do, because the board sits on a white tray that is
@@ -572,44 +631,24 @@ def main() -> int:
     barren = 0
     ad_passes = 0
     kept = 0
-    ranks_up = 0
-    rank_seen = None
+    ranks = RankTracker()
     while solved < levels and barren < 12:
         keep = None
         if keep_dir:
             kept += 1
             keep = f"{keep_dir}/f{kept:03d}.png"
         what, im = play_one(keep)
-        # The rank badge is only on the menu, so this is checked opportunistically rather than
-        # waited for, and it is read from the frame the pass already took. It used to take a
-        # screenshot of its own, which is how it came to claim two rank-ups for one promotion:
-        # an extra capture can land in the middle of the rank-up animation, so the garbage shape
-        # counted as one change and the settled badge as another.
-        #
-        # And a change has to be seen twice running before it is believed. Across 83 badge frames
-        # of one run the reader produced exactly two shapes and exactly one change, so it is
-        # steady when the screen is - but it is the moments when the screen is not steady that
-        # this has twice got wrong.
+        # The progress bar is only on the menu, so this is checked opportunistically rather than
+        # waited for, and it is read from the frame the pass already took. Taking a screenshot of
+        # its own is how an earlier version came to claim two promotions for one: an extra
+        # capture can land in the middle of the rank-up animation.
         if ranks_wanted and im is not None:
-            shape = rank_shape(im)
-            if shape is not None:
-                if rank_seen is None:
-                    rank_seen = shape
-                    pending, pending_seen = None, 0
-                elif shape == rank_seen:
-                    pending, pending_seen = None, 0
-                elif shape == pending:
-                    pending_seen += 1
-                    if pending_seen >= 2:
-                        rank_seen = shape
-                        pending, pending_seen = None, 0
-                        ranks_up += 1
-                        print(f"  == rank went up ({ranks_up} of {ranks_wanted})", flush=True)
-                        if ranks_up >= ranks_wanted:
-                            print(f"reached the target rank after {solved} level(s)", flush=True)
-                            return 0
-                else:
-                    pending, pending_seen = shape, 1
+            if ranks.update(im):
+                print(f"  == rank went up, the bar started again "
+                      f"({ranks.promotions} of {ranks_wanted})", flush=True)
+                if ranks.promotions >= ranks_wanted:
+                    print(f"reached the target rank after {solved} level(s)", flush=True)
+                    return 0
         if what == "solved":
             solved += 1
             barren = 0

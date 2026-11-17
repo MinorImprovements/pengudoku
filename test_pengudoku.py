@@ -587,6 +587,71 @@ def test_the_menu_shows_a_rank_badge() -> None:
         FAILS.append("home menu: no rank badge found")
 
 
+def test_a_steady_rank_is_not_a_promotion() -> None:
+    """The bug that stopped a rank-8 run two ranks short, as a test.
+
+    These two frames are the same rank 6 badge at the same 48%, one on a level-complete sheet
+    and one on the home menu. The digit reader called them two different ranks - their 8x8
+    bitmaps differ by a single bit - and because that difference belongs to the screen rather
+    than to a momentary wobble, the "believe it when two frames agree" rule confirmed it. Twice
+    in a hundred levels, which is once per claimed promotion.
+
+    The bar cannot make that mistake: it reads the same on both.
+    """
+    a = shot("rank6-at-48-percent-on-a-win-sheet")
+    b = shot("rank6-at-48-percent-on-the-menu")
+    if not (a and b):
+        return
+    # First, the premise: the digit bitmaps really do disagree on the same rank.
+    sa, sb = play.rank_shape(a), play.rank_shape(b)
+    if sa is not None and sb is not None and sa == sb:
+        FAILS.append("rank 6 badge: the fixtures no longer show the bitmap disagreeing")
+    ranks = play.RankTracker()
+    fired = [ranks.update(im) for im in (a, b, a, b, a, b)]
+    if any(fired):
+        FAILS.append(f"steady rank: counted a promotion from a bar that did not wrap ({fired})")
+    check("steady rank: no promotions", ranks.promotions, 0)
+
+
+def test_the_bar_wrapping_is_a_promotion() -> None:
+    """The one real rank-up captured: rank 5 at 91.7%, then rank 6 at 0.3%."""
+    before = shot("rank5-at-92-percent")
+    after = shot("rank6-at-0-percent")
+    if not (before and after):
+        return
+    ranks = play.RankTracker()
+    ranks.update(before)
+    first = ranks.update(after)
+    second = ranks.update(after)
+    if first:
+        FAILS.append("wrap: counted a promotion off a single low reading, with no confirmation")
+    if not second:
+        FAILS.append("wrap: 91.7% to 0.3% was not counted as a promotion")
+    check("wrap: exactly one promotion", ranks.promotions, 1)
+    # And it must not keep counting the same wrap while the bar climbs again.
+    ranks.update(after)
+    ranks.update(before)
+    check("wrap: still exactly one promotion", ranks.promotions, 1)
+
+
+def test_frames_with_no_bar_are_not_readings() -> None:
+    """Boards and adverts have no bar, and must leave the tracker's state alone rather than
+    reading as a fall to nothing - which is what every board would look like."""
+    menu = shot("rank5-at-92-percent")
+    if not menu:
+        return
+    ranks = play.RankTracker()
+    ranks.update(menu)
+    high = ranks.high
+    for name in ("lvl-6x6-with-chrome", "lvl-10x10", "interstitial-lords-mobile",
+                 "you-win-dialog-over-a-board"):
+        im = shot(name)
+        if im and ranks.update(im):
+            FAILS.append(f"{name}: counted as a promotion")
+    check("no-bar frames leave the high mark alone", ranks.high, high)
+    check("no-bar frames count no promotions", ranks.promotions, 0)
+
+
 def test_package_name_parsing() -> None:
     """ensure_game decides what to force-stop from this string, so it had better be right."""
     check(

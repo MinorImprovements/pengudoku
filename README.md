@@ -112,6 +112,31 @@ not once per board. Giving up half-way needs no repair: the penguins already pla
 as givens on the next pass and the solver builds the rest of the answer around them - the same
 givens logic added for boards that start with a penguin, doing a second job for free.
 
+## Counting promotions
+
+`play.py 200 --ranks 2` plays until the rank has gone up twice. The rank is **read off the
+progress bar, not off the rank number**, and the number was tried first:
+
+- The badge's digit sampled on an 8x8 grid is sub-pixel sensitive, and the badge does not render
+  identically on every screen. The *same* rank 6 digit reads as two bitmaps one bit apart -
+  `0011110...` on a level-complete sheet against `0001110...` on the home menu. The rule "believe
+  a change only when two frames running agree" does not rescue it either, because the difference
+  belongs to which screen is up rather than to a momentary wobble, so consecutive frames of the
+  same screen agree perfectly. It declared a promotion twice in a hundred levels and the run
+  stopped two ranks short, claiming rank 8 while the phone was on rank 6.
+- A digit's bitmap also says nothing about *which way* the rank moved, so a misread counts as
+  progress exactly as readily as progress does.
+
+The bar says both things plainly. Within a rank it only climbs, by about half a point per level;
+on promotion it wraps - 91.7% to 0.3% on the one real rank-up captured. A fall of 25 points is a
+hundred times the reading noise and cannot be anything else. Two readings must agree, because a
+frame caught while the menu animates in can measure a partial bar; erring there costs an
+unnoticed promotion and some extra levels, which is the safe direction to fail.
+
+Both frames of the false positive and both sides of the real wrap are kept as fixtures, and
+replaying the two recorded runs through the tracker gives one promotion where there was one and
+none where the old code claimed two.
+
 ## Solving
 
 Backtracking over regions, fewest cells first. That is the whole strategy and it is ample at
@@ -127,8 +152,9 @@ do about it.
 
 ```
 board.py              Reading a board off a screenshot, and solving it. No device, no adb.
-play.py               The driver: adb, advert handling, placing penguins.
-test_pengudoku.py     20 tests against real screenshots. No device needed, and they fail if a
+play.py               The driver: adb, advert handling, placing penguins, counting promotions.
+progress.py           Measuring the rank progress bar.
+test_pengudoku.py     34 tests against real screenshots. No device needed, and they fail if a
                       test tries to touch the phone.
 pengu_screens/        The frames, named for what is in them - including both adverts.
 ```
@@ -138,6 +164,8 @@ pengu_screens/        The frames, named for what is in them - including both adv
 ```bash
 python3 -I play.py 10                # play up to 10 levels
 python3 -I play.py 10 /tmp/frames    # and keep a frame of every screen it read
+python3 -I play.py --ranks 2 700     # play until the rank has gone up twice, 700 levels at most
+python3 -I progress.py frame.png     # how full the rank bar is on a frame
 python3 -I test_pengudoku.py         # the tests
 ```
 
