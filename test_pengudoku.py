@@ -652,6 +652,36 @@ def test_frames_with_no_bar_are_not_readings() -> None:
     check("no-bar frames count no promotions", ranks.promotions, 0)
 
 
+def test_the_home_screen_is_not_an_intruder() -> None:
+    """The bug that ended a run at 28 levels, as a test.
+
+    An advert launched Steam, Back dismissed it, and the home screen was what Back landed on. The
+    driver then force-stopped the launcher, because its rule was "whatever is in front and is not
+    the game is an intruder". The relaunch failed and the run gave up with the phone on a store
+    page.
+    """
+    home = "com.sec.android.app.launcher"
+    check("the launcher is left alone", play.intruder_to_stop(home, home), None)
+    check(
+        "a launcher is left alone even when it is not the resolved home",
+        play.intruder_to_stop("com.sec.android.app.launcher", None),
+        None,
+    )
+    check("system UI is left alone", play.intruder_to_stop("com.android.systemui", home), None)
+    # And the thing it is for still works.
+    check(
+        "a real intruder is stopped",
+        play.intruder_to_stop("com.valvesoftware.android.steam.community", home),
+        "com.valvesoftware.android.steam.community",
+    )
+    check("tiktok is stopped", play.intruder_to_stop("com.zhiliaoapp.musically", home),
+          "com.zhiliaoapp.musically")
+    # The game is never its own intruder, and nor is a line that parsed to nothing useful.
+    check("the game is not stopped", play.intruder_to_stop(play.GAME, home), None)
+    check("nothing is not stopped", play.intruder_to_stop(None, home), None)
+    check("a bare word is not stopped", play.intruder_to_stop("something", home), None)
+
+
 def test_package_name_parsing() -> None:
     """ensure_game decides what to force-stop from this string, so it had better be right."""
     check(

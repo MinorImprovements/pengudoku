@@ -174,6 +174,50 @@ def double_tap(x: int, y: int, why: str) -> None:
 # ---------------------------------------------------------------- advertisements
 
 
+_home_package: str | None = None
+_home_looked_up = False
+
+# Packages that are never the intruder, however they got in front. Checked as substrings so
+# third-party launchers are covered too.
+NEVER_STOP_HINTS = ("launcher", "systemui", "inputmethod", "permissioncontroller")
+
+
+def home_package() -> str | None:
+    """The launcher's package, asked of the phone once and remembered."""
+    global _home_package, _home_looked_up
+    if not _home_looked_up:
+        _home_looked_up = True
+        out = sh("shell", "cmd", "package", "resolve-activity", "--brief",
+                 "-c", "android.intent.category.HOME")
+        for line in out.splitlines():
+            line = line.strip()
+            if "/" in line and "." in line and " " not in line:
+                _home_package = line.split("/")[0]
+                break
+    return _home_package
+
+
+def intruder_to_stop(who: str | None, home: str | None) -> str | None:
+    """The package it would be right to force-stop, or None to just launch the game.
+
+    Separated out and tested, because getting this wrong is how a run ended: an advert launched
+    Steam, Back dismissed it, and the home screen was left in front - so the driver force-stopped
+    *the launcher*, on the reasoning that whatever is in front and is not the game must be an
+    intruder. The launcher is not an intruder; it is where Back is supposed to land. Stopping it
+    achieved nothing except that the relaunch failed and the run gave up with the phone sitting
+    on somebody's store page.
+
+    The home screen needs no eviction. It needs the game started on top of it.
+    """
+    if not who or who == GAME or "." not in who:
+        return None
+    if home and who == home:
+        return None
+    if any(hint in who.lower() for hint in NEVER_STOP_HINTS):
+        return None
+    return who
+
+
 def ensure_game(tries: int = 4) -> bool:
     """Gets the game back in front, and refuses to do anything else until it is.
 
@@ -182,6 +226,8 @@ def ensure_game(tries: int = 4) -> bool:
     sat on its splash screen - the intruder is stopped outright and the game relaunched. Stopping
     another app is heavy-handed, and it is still the gentlest thing that reliably works: the
     alternative is a driver tapping coordinates into a stranger's form.
+
+    What it will not stop is the home screen - see intruder_to_stop.
     """
     for attempt in range(1, tries + 1):
         focus = foreground()
@@ -193,14 +239,19 @@ def ensure_game(tries: int = 4) -> bool:
             back()
             time.sleep(2.0)
             continue
-        if who and who != GAME and "." in who:
-            print(f"  stopping {who} and relaunching the game", flush=True)
-            sh("shell", "am", "force-stop", who)
+        stop = intruder_to_stop(who, home_package())
+        if stop:
+            print(f"  stopping {stop} and relaunching the game", flush=True)
+            sh("shell", "am", "force-stop", stop)
+        else:
+            print(f"  leaving {who} alone; just starting the game over it", flush=True)
         sh(
             "shell", "monkey", "-p", GAME,
             "-c", "android.intent.category.LAUNCHER", "1",
         )
-        time.sleep(5.0)
+        # Longer than it takes to start, because giving up here ends the run: the relaunch after
+        # a force-stop has to load a Unity game from cold.
+        time.sleep(8.0)
     return GAME in foreground()
 
 
@@ -642,6 +693,17 @@ def main() -> int:
         # waited for, and it is read from the frame the pass already took. Taking a screenshot of
         # its own is how an earlier version came to claim two promotions for one: an extra
         # capture can land in the middle of the rank-up animation.
+        #
+        # Every reading is logged, with the clock and the levels placed so far, because what a
+        # level is worth is not constant and is not visible anywhere in the game: one stretch
+        # filled the bar at 0.9 points a level and the next sixty managed 0.08 each. Reading the
+        # bar off saved frames afterwards cannot answer it - a level has to be *counted* to be
+        # divided by, and only this loop knows how many have been placed. See rank_rate.py.
+        if im is not None:
+            fill = P.rank_progress(im)
+            if fill is not None:
+                print(f"  bar {fill:.2%} after {solved} level(s) "
+                      f"at {time.strftime('%H:%M:%S')}", flush=True)
         if ranks_wanted and im is not None:
             if ranks.update(im):
                 print(f"  == rank went up, the bar started again "
